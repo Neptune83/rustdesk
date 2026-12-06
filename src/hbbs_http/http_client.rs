@@ -38,10 +38,24 @@ macro_rules! configure_http_client {
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 {
+                if hbb_common::config::tls_client_cert_path().is_some() {
+                    // NEPTUNE: same rustls config as the WebSockets, client certificate included
+                    // (mTLS on the API server too). Never accepts an unverified server.
+                    match hbb_common::verifier::client_config(false) {
+                        Ok(client_config) => {
+                            builder = builder.use_preconfigured_tls(client_config);
+                        }
+                        Err(e) => {
+                            hbb_common::log::error!("mTLS: no client config for the API: {}", e);
+                            builder = builder.use_rustls_tls();
+                        }
+                    }
+                } else {
                     builder = builder.use_rustls_tls();
                     if $danger_accept_invalid_cert {
                         builder = builder.danger_accept_invalid_certs(true);
                     }
+                }
                 }
             }
         }
