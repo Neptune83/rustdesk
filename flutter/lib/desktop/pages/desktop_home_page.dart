@@ -870,6 +870,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         _updateWindowSize();
       });
     }
+    // NEPTUNE: like TeamViewer, offer unattended access once after installation.
+    if (isWindows && bind.mainIsInstalled()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        Future.delayed(
+            const Duration(seconds: 2), neptuneOfferUnattendedAccess);
+      });
+    }
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -903,6 +910,60 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       shouldBeBlocked(_block, canBeBlocked);
     }
   }
+}
+
+// NEPTUNE: machine-wide flag (service config), so the question is asked only once per device.
+const String _kNeptuneUnattendedAsked = 'neptune-unattended-asked';
+
+/// NEPTUNE: TeamViewer-like "unattended access" offer, shown once after installation when no
+/// permanent password is set. The one-time generated code stays available (approve mode and
+/// verification method are left untouched: both passwords, password or click).
+Future<void> neptuneOfferUnattendedAccess() async {
+  if ((await bind.mainGetOption(key: _kNeptuneUnattendedAsked)) == 'Y') {
+    return;
+  }
+  if ((await bind.mainGetCommon(key: "permanent-password-set")) == "true") {
+    await bind.mainSetOption(key: _kNeptuneUnattendedAsked, value: 'Y');
+    return;
+  }
+  gFFI.dialogManager.show((setState, close, context) {
+    Future<void> neverAgain() async {
+      await bind.mainSetOption(key: _kNeptuneUnattendedAsked, value: 'Y');
+      close();
+    }
+
+    return CustomAlertDialog(
+      title: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.lock_open_rounded, color: MyTheme.accent),
+          Text('Accès non supervisé').paddingOnly(left: 10),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 500),
+        child: const Text(
+          "Définir un mot de passe permanent permet à l'administrateur de prendre "
+          "la main sur ce poste sans que l'utilisateur ait à accepter.\n\n"
+          "Le code à usage unique généré par RustDesk reste disponible pour les "
+          "sessions accompagnées.",
+        ),
+      ),
+      actions: [
+        dialogButton("Plus tard", onPressed: close, isOutline: true),
+        dialogButton("Ne plus demander", onPressed: neverAgain, isOutline: true),
+        dialogButton(
+          "Définir le mot de passe",
+          icon: Icon(Icons.key),
+          onPressed: () async {
+            await neverAgain();
+            setPasswordDialog();
+          },
+        ),
+      ],
+      onCancel: close,
+    );
+  });
 }
 
 void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
