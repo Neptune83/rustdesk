@@ -178,6 +178,8 @@ const String kOptionEnablePortForwardMux = "enable-port-forward-mux";
 const String kOptionAllowAlwaysSoftwareRender = "allow-always-software-render";
 const String kOptionEnableCheckUpdate = "enable-check-update";
 const String kOptionAllowAutoUpdate = "allow-auto-update";
+// NEPTUNE: updates only from the NEPTUNE channel (see NEPTUNE_UPDATE_CHANNEL in src/common.rs).
+const bool kNeptuneUpdateChannel = true;
 const String kOptionAllowRemoveWallpaper = "allow-remove-wallpaper";
 const String kOptionStopService = "stop-service";
 const String kOptionDirectxCapture = "enable-directx-capture";

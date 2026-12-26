@@ -169,6 +169,122 @@ pub(crate) fn verify_update_metadata(
     )
 }
 
+// ---------------------------------------------------------------------------
+// NEPTUNE: own update channel. The metadata is signed with the NEPTUNE ed25519 key (private key
+// kept by the administrator, used only when publishing) and the artifacts are served from
+// rustdesk.neptune83.fr/maj/ behind mTLS. The official channel is never used by this client.
+// ---------------------------------------------------------------------------
+pub(crate) const NEPTUNE_UPDATE_BASE_URL: &str = "https://rustdesk.neptune83.fr/maj/";
+pub(crate) const NEPTUNE_UPDATE_METADATA_URL: &str =
+    "https://rustdesk.neptune83.fr/maj/rustdesk-update.json";
+pub(crate) const NEPTUNE_UPDATE_SIGNATURE_URL: &str =
+    "https://rustdesk.neptune83.fr/maj/rustdesk-update.json.sig";
+/// Identifier handed to the UI as "release page" (prefix + version); never fetched as such.
+pub(crate) const NEPTUNE_UPDATE_RELEASE_PREFIX: &str = "https://rustdesk.neptune83.fr/maj/version/";
+const NEPTUNE_UPDATE_SIGNATURE_CONTEXT: &[u8] = b"NEPTUNE RustDesk update metadata v1\n";
+const NEPTUNE_UPDATE_PACKAGE_ID: &str = "neptune-rustdesk";
+const NEPTUNE_TRUSTED_UPDATE_KEYS: &[TrustedUpdateKey] = &[TrustedUpdateKey {
+    key_id: "neptune-ed25519-1",
+    algorithm: SIGNATURE_ALGORITHM,
+    public_key: [138, 131, 87, 179, 159, 203, 100, 167, 39, 91, 253, 188, 107, 209, 65, 39, 225, 160, 50, 6, 9, 136, 78, 81, 1, 245, 143, 123, 65, 44, 121, 125],
+}];
+
+#[derive(Deserialize)]
+struct NeptuneUpdateMetadata {
+    schema_version: u32,
+    app: String,
+    package_id: String,
+    version: String,
+    build: u32,
+    #[serde(rename = "published_at")]
+    _published_at: String,
+    signature_key_id: String,
+    artifacts: Vec<UpdateArtifact>,
+}
+
+pub(crate) struct NeptuneUpdateInfo {
+    pub version: String,
+    pub build: u32,
+}
+
+/// NEPTUNE: verifies the channel metadata and its detached signature. With `query`, also returns
+/// the matching artifact, whose URL must be NEPTUNE_UPDATE_BASE_URL + its file name.
+pub(crate) fn verify_neptune_update_metadata(
+    metadata_bytes: &[u8],
+    signature_bytes: &[u8],
+    query: Option<&UpdateArtifactQuery<'_>>,
+) -> ResultType<(NeptuneUpdateInfo, Option<VerifiedUpdateArtifact>)> {
+    let update_signature: UpdateSignature =
+        serde_json::from_slice(signature_bytes).context("invalid NEPTUNE update signature JSON")?;
+    validate_signature_schema(&update_signature)?;
+    let signature = decode_signature(&update_signature.signature)?;
+    let trusted_key = NEPTUNE_TRUSTED_UPDATE_KEYS
+        .iter()
+        .find(|key| {
+            key.key_id == update_signature.key_id && key.algorithm == update_signature.algorithm
+        })
+        .ok_or_else(|| anyhow!("unsupported NEPTUNE update signature key"))?;
+    init_sodiumoxide()?;
+    let mut signed_bytes =
+        Vec::with_capacity(NEPTUNE_UPDATE_SIGNATURE_CONTEXT.len() + metadata_bytes.len());
+    signed_bytes.extend_from_slice(NEPTUNE_UPDATE_SIGNATURE_CONTEXT);
+    signed_bytes.extend_from_slice(metadata_bytes);
+    if !verify_detached(&signature, &signed_bytes, &PublicKey(trusted_key.public_key)) {
+        return Err(anyhow!("invalid NEPTUNE update metadata signature"));
+    }
+    let metadata: NeptuneUpdateMetadata =
+        serde_json::from_slice(metadata_bytes).context("invalid NEPTUNE update metadata JSON")?;
+    if metadata.schema_version != METADATA_SCHEMA_VERSION {
+        return Err(anyhow!("unsupported NEPTUNE update metadata schema version"));
+    }
+    if metadata.signature_key_id != update_signature.key_id {
+        return Err(anyhow!("NEPTUNE update metadata signature key id mismatch"));
+    }
+    if metadata.app != UPDATE_APP || metadata.package_id != NEPTUNE_UPDATE_PACKAGE_ID {
+        return Err(anyhow!("NEPTUNE update metadata app or package id mismatch"));
+    }
+    if metadata.build == 0 {
+        return Err(anyhow!("NEPTUNE update metadata without build number"));
+    }
+    // The version ends up in an URL segment and in the UI: same character set as file names.
+    validate_artifact_file_name(&metadata.version)?;
+    for artifact in &metadata.artifacts {
+        validate_artifact_file_name(&artifact.file_name)?;
+    }
+    let verified = match query {
+        Some(query) => {
+            let mut matches = metadata.artifacts.iter().filter(|artifact| {
+                artifact.platform == query.platform
+                    && artifact.arch == query.arch
+                    && artifact.format == query.format
+            });
+            let artifact = matches
+                .next()
+                .ok_or_else(|| anyhow!("matching NEPTUNE update artifact not found"))?;
+            if matches.next().is_some() {
+                return Err(anyhow!("multiple matching NEPTUNE update artifacts found"));
+            }
+            validate_artifact(artifact, ArtifactUrlPolicy::ExactPrefix(NEPTUNE_UPDATE_BASE_URL))?;
+            Some(VerifiedUpdateArtifact {
+                version: metadata.version.clone(),
+                url: artifact.url.clone(),
+                #[cfg(target_os = "macos")]
+                file_name: artifact.file_name.clone(),
+                size: artifact.size,
+                sha256: artifact.sha256.clone(),
+            })
+        }
+        None => None,
+    };
+    Ok((
+        NeptuneUpdateInfo {
+            version: metadata.version,
+            build: metadata.build,
+        },
+        verified,
+    ))
+}
+
 fn validate_signature_schema(signature: &UpdateSignature) -> ResultType<()> {
     if signature.schema_version != SIGNATURE_SCHEMA_VERSION {
         return Err(anyhow!("unsupported update signature schema version"));

@@ -104,6 +104,38 @@ pub(super) fn verified_update_artifact_from_release_page_url(
     update_url: &str,
     query: &UpdateArtifactQuery<'_>,
 ) -> ResultType<VerifiedUpdateArtifact> {
+    // NEPTUNE: only the NEPTUNE channel (signed metadata on rustdesk.neptune83.fr/maj/).
+    if let Some(version) =
+        update_url.strip_prefix(crate::update_metadata::NEPTUNE_UPDATE_RELEASE_PREFIX)
+    {
+        let metadata_bytes =
+            fetch_update_sidecar_bytes(crate::update_metadata::NEPTUNE_UPDATE_METADATA_URL)?;
+        let signature_bytes =
+            fetch_update_sidecar_bytes(crate::update_metadata::NEPTUNE_UPDATE_SIGNATURE_URL)?;
+        let (info, artifact) = crate::update_metadata::verify_neptune_update_metadata(
+            &metadata_bytes,
+            &signature_bytes,
+            Some(query),
+        )?;
+        if info.version != version {
+            bail!(
+                "NEPTUNE update changed since the check: {} instead of {}",
+                info.version,
+                version
+            );
+        }
+        if info.build <= crate::common::NEPTUNE_BUILD {
+            bail!(
+                "NEPTUNE build {} is not newer than the installed build {}",
+                info.build,
+                crate::common::NEPTUNE_BUILD
+            );
+        }
+        return artifact.ok_or_else(|| hbb_common::anyhow::anyhow!("NEPTUNE update artifact missing"));
+    }
+    if crate::common::NEPTUNE_UPDATE_CHANNEL {
+        bail!("NEPTUNE: official update refused: {}", update_url);
+    }
     let release_id = release_id_from_update_url(update_url)?;
     let display_version = display_version_from_release_id(&release_id)?;
     let expected_artifact_url_prefix =
@@ -155,6 +187,22 @@ fn read_limited_response_bytes<R: Read>(
 }
 
 pub fn get_update_download_file_from_url(url: &str) -> Option<PathBuf> {
+    // NEPTUNE: artifacts of the NEPTUNE channel, https://rustdesk.neptune83.fr/maj/<file>.
+    if let Some(file_name) = url.strip_prefix(crate::update_metadata::NEPTUNE_UPDATE_BASE_URL) {
+        let parsed = url::Url::parse(url).ok()?;
+        if parsed.scheme() != "https"
+            || parsed.host_str() != Some("rustdesk.neptune83.fr")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.port().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || !is_plain_update_filename(file_name)
+        {
+            return None;
+        }
+        return Some(std::env::temp_dir().join(file_name));
+    }
     let parsed = url::Url::parse(url).ok()?;
     // Check the raw prefix before Url normalizes default ports.
     if !url.starts_with("https://github.com/")

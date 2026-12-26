@@ -1066,6 +1066,77 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
     }
 }
 
+/// NEPTUNE: build number of this rebuilt client (set by the build script). The NEPTUNE update
+/// channel only offers a build with a higher number, published under the same number.
+pub const NEPTUNE_BUILD: u32 = 4;
+/// NEPTUNE: updates come only from the NEPTUNE channel (rustdesk.neptune83.fr/maj/), never from
+/// api.rustdesk.com: the official build would drop mTLS and the imposed server.
+pub(crate) const NEPTUNE_UPDATE_CHANNEL: bool = true;
+const NEPTUNE_UPDATE_SIDECAR_MAX_BYTES: usize = 1024 * 1024;
+
+async fn neptune_fetch_update_sidecar(url: &str) -> ResultType<Vec<u8>> {
+    let client = crate::hbbs_http::create_http_client_async_with_url_strict(url).await?;
+    let response = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        bail!("NEPTUNE update channel: HTTP {} for {}", response.status(), url);
+    }
+    let bytes = response.bytes().await?;
+    if bytes.len() > NEPTUNE_UPDATE_SIDECAR_MAX_BYTES {
+        bail!("NEPTUNE update channel: {} is too large", url);
+    }
+    Ok(bytes.to_vec())
+}
+
+async fn neptune_check_software_update() -> ResultType<()> {
+    use crate::update_metadata::{
+        verify_neptune_update_metadata, NEPTUNE_UPDATE_METADATA_URL,
+        NEPTUNE_UPDATE_RELEASE_PREFIX, NEPTUNE_UPDATE_SIGNATURE_URL,
+    };
+    let fetched = match neptune_fetch_update_sidecar(NEPTUNE_UPDATE_METADATA_URL).await {
+        Ok(metadata) => match neptune_fetch_update_sidecar(NEPTUNE_UPDATE_SIGNATURE_URL).await {
+            Ok(signature) => Ok((metadata, signature)),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e),
+    };
+    let info = match fetched
+        .and_then(|(metadata, signature)| verify_neptune_update_metadata(&metadata, &signature, None))
+    {
+        Ok((info, _)) => info,
+        Err(e) => {
+            clear_software_update_url();
+            log::warn!("NEPTUNE update check failed: {}", e);
+            return Err(e);
+        }
+    };
+    if info.build > NEPTUNE_BUILD {
+        let response_url = format!("{}{}", NEPTUNE_UPDATE_RELEASE_PREFIX, info.version);
+        log::info!(
+            "NEPTUNE update available: {} (build {} > {})",
+            info.version,
+            info.build,
+            NEPTUNE_BUILD
+        );
+        #[cfg(feature = "flutter")]
+        {
+            let mut m = HashMap::new();
+            m.insert("name", "check_software_update_finish");
+            m.insert("url", &response_url);
+            if let Ok(data) = serde_json::to_string(&m) {
+                let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
+            }
+        }
+        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
+    } else {
+        clear_software_update_url();
+    }
+    Ok(())
+}
+
 pub fn check_software_update() {
     if is_custom_client() {
         return;
@@ -1186,6 +1257,9 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
 // Because the url is always `https://api.rustdesk.com/version/latest`.
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
+    if NEPTUNE_UPDATE_CHANNEL {
+        return neptune_check_software_update().await;
+    }
     let (request, url) =
         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
     let proxy_conf = Config::get_socks();
