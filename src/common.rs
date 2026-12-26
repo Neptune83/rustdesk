@@ -1068,7 +1068,7 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
 
 /// NEPTUNE: build number of this rebuilt client (set by the build script). The NEPTUNE update
 /// channel only offers a build with a higher number, published under the same number.
-pub const NEPTUNE_BUILD: u32 = 4;
+pub const NEPTUNE_BUILD: u32 = 5;
 /// NEPTUNE: updates come only from the NEPTUNE channel (rustdesk.neptune83.fr/maj/), never from
 /// api.rustdesk.com: the official build would drop mTLS and the imposed server.
 pub(crate) const NEPTUNE_UPDATE_CHANNEL: bool = true;
